@@ -1,59 +1,303 @@
-pipeline {
-    agent any
 
-     stages {
+pipeline {
+    agent {
+        label 'ci-agent-1'
+    }
+
+    options {
+        skipDefaultCheckout(true)
+    }
+
+    stages {
+
         stage('Get Code') {
             steps {
-                // Obtener código del repo
-                git 'https://github.com/anieto-unir/helloworld.git'
+                echo 'Obteniendo el código del repositorio configurado en Jenkins'
+                checkout scm
+                sh '''
+                    echo "Usuario:"
+                    whoami
+                    echo "Host:"
+                    hostname
+                    echo "Workspace:"
+                    echo "$WORKSPACE"
+                    echo "Contenido:"
+                    ls -la
+                '''
             }
         }
 
-    stage('Build') {
-        steps {
-            echo 'Eyyyy, esto es Python. No hay que compilar nada!!!'
-	    echo WORKSPACE
-	    bat 'dir'
+        stage('Unit') {
+            steps {
+                script {
+                    int testExitCode = sh(
+                        script: '''
+                            export PYTHONPATH="$WORKSPACE"
+                            coverage run --branch --source=app \
+                                -m pytest --junitxml=result-unit.xml test/unit
+                        ''',
+                        returnStatus: true
+                    )
+
+                    if (testExitCode > 1) {
+                        error("Error grave ejecutando pytest. Código: ${testExitCode}")
+                    }
+
+                    echo "Pruebas unitarias finalizadas. Código pytest: ${testExitCode}"
+                }
+            }
         }
-    }
 
-    stage('Tests')
-    {
-        parallel {
+        stage('Rest') {
+            steps {
+                sh '''
+                    set +e
 
-            stage('Unit') {
-                steps {
-                    catchError(buildResult: 'UNSTABLE', stageResult: 'FAILURE') {
-                        bat '''
-                                set PYTHONPATH=%WORKSPACE%
-                                pytest --junitxml=result-unit.xml test\\unit
-                        '''
+                    export PYTHONPATH="$WORKSPACE"
+
+                    flask --app app.api:api_application run \
+                        --host 127.0.0.1 --port 5000 \
+                        > flask.log 2>&1 &
+                    FLASK_PID=$!
+
+                    java -jar /opt/wiremock/wiremock.jar \
+                        --port 9090 \
+                        --root-dir "$WORKSPACE/test/wiremock" \
+                        > wiremock.log 2>&1 &
+                    WIREMOCK_PID=$!
+
+                    cleanup() {
+                        kill "$FLASK_PID" "$WIREMOCK_PID" 2>/dev/null
+                    }
+                    trap cleanup EXIT
+
+                    echo "Esperando a Flask..."
+                    for i in $(seq 1 20); do
+                        curl -fsS http://127.0.0.1:5000/ >/dev/null && break
+                        sleep 1
+                    done
+
+                    curl -fsS http://127.0.0.1:5000/ >/dev/null || {
+                        echo "Flask no ha arrancado correctamente"
+                        cat flask.log
+                        exit 2
+                    }
+
+                    echo "Esperando a WireMock..."
+                    for i in $(seq 1 20); do
+                        curl -fsS http://127.0.0.1:9090/calc/sqrt/64 >/dev/null && break
+                        sleep 1
+                    done
+
+                    curl -fsS http://127.0.0.1:9090/calc/sqrt/64 >/dev/null || {
+                        echo "WireMock no ha arrancado correctamente"
+                        cat wiremock.log
+                        exit 2
+                    }
+
+                    pytest --junitxml=result-rest.xml test/rest
+                    TEST_EXIT_CODE=$?
+
+                    if [ "$TEST_EXIT_CODE" -gt 1 ]; then
+                        exit "$TEST_EXIT_CODE"
+                    fi
+
+                    echo "Pruebas REST terminadas. Código pytest: $TEST_EXIT_CODE"
+                    exit 0
+                '''
+            }
+        }
+
+        stage('Static') {
+            steps {
+                script {
+                    sh '''
+                        set +e
+                        flake8 app test > flake8.log
+                        FLAKE8_EXIT=$?
+                        set -e
+
+                        if [ "$FLAKE8_EXIT" -gt 1 ]; then
+                            echo "Error grave ejecutando Flake8"
+                            exit "$FLAKE8_EXIT"
+                        fi
+                    '''
+
+                    recordIssues(
+                        id: 'flake8',
+                        name: 'Flake8',
+                        tools: [flake8(pattern: 'flake8.log')]
+                    )
+
+                    int findings = sh(
+                        script: "grep -c '.' flake8.log || true",
+                        returnStdout: true
+                    ).trim().toInteger()
+
+                    echo "Hallazgos Flake8: ${findings}"
+
+                    if (findings >= 10) {
+                        currentBuild.result = 'FAILURE'
+                    } else if (findings >= 8) {
+                        currentBuild.result = 'UNSTABLE'
                     }
                 }
             }
-            
-            stage('Rest') {
-                steps {
-                    bat '''
-                        set FLASK_APP=app\\api.py
-                        set FLASK_ENV=development
-                        start flask run
-                        start java -jar C:\\Unir\\Ejercicios\\wiremock\\wiremock-jre8-standalone-2.28.0.jar --port 9090 --root-dir test\\wiremock
+        }
 
-						ping 127.0.0.1 -n 5
+        stage('Security Test') {
+            steps {
+                script {
+                    sh '''
+                        set +e
+                        bandit -r app -f json -o bandit-report.json
+                        BANDIT_EXIT=$?
+                        set -e
 
-                        set PYTHONPATH=%WORKSPACE%
-                        pytest --junitxml=result-rest.xml test\\rest
+                        if [ "$BANDIT_EXIT" -gt 1 ]; then
+                            echo "Error grave ejecutando Bandit"
+                            exit "$BANDIT_EXIT"
+                        fi
+
+                        python - <<'PY'
+import json
+
+with open("bandit-report.json", encoding="utf-8") as file:
+    report = json.load(file)
+
+with open("bandit.log", "w", encoding="utf-8") as output:
+    for issue in report.get("results", []):
+        output.write(
+            f"{issue['filename']}:{issue['line_number']}:0: "
+            f"{issue['test_id']}: {issue['issue_text']}\\n"
+        )
+
+print("Hallazgos Bandit:", len(report.get("results", [])))
+PY
                     '''
-                }    
-            }    
+
+                    recordIssues(
+                        id: 'bandit',
+                        name: 'Bandit',
+                        tools: [flake8(pattern: 'bandit.log')]
+                    )
+
+                    int findings = sh(
+                        script: '''python -c "import json; print(len(json.load(open('bandit-report.json'))['results']))"''',
+                        returnStdout: true
+                    ).trim().toInteger()
+
+                    echo "Hallazgos Bandit: ${findings}"
+
+                    if (findings >= 4) {
+                        currentBuild.result = 'FAILURE'
+                    } else if (findings >= 2) {
+                        currentBuild.result = 'UNSTABLE'
+                    }
+                }
+            }
+        }
+
+        stage('Performance') {
+            steps {
+                sh '''
+                    set -e
+
+                    flask --app app.api:api_application run \
+                        --host 127.0.0.1 --port 5000 \
+                        > flask-performance.log 2>&1 &
+                    FLASK_PID=$!
+
+                    trap 'kill "$FLASK_PID" 2>/dev/null' EXIT
+
+                    for i in $(seq 1 20); do
+                        curl -fsS http://127.0.0.1:5000/ >/dev/null && break
+                        sleep 1
+                    done
+
+                    curl -fsS http://127.0.0.1:5000/ >/dev/null
+
+                    # 5 hilos y 8 iteraciones = 40 peticiones por sampler.
+                    sed -i \
+                        's/<stringProp name="ThreadGroup.num_threads">20/<stringProp name="ThreadGroup.num_threads">5/' \
+                        test/jmeter/flask.jmx
+
+                    sed -i \
+                        's/<stringProp name="LoopController.loops">4/<stringProp name="LoopController.loops">8/' \
+                        test/jmeter/flask.jmx
+
+                    grep -q '<stringProp name="ThreadGroup.num_threads">5' test/jmeter/flask.jmx
+                    grep -q '<stringProp name="LoopController.loops">8' test/jmeter/flask.jmx
+
+                    jmeter -n \
+                        -t test/jmeter/flask.jmx \
+                        -l results.jtl \
+                        -j jmeter.log
+                '''
+
+                perfReport sourceDataFiles: 'results.jtl'
+            }
+        }
+
+        stage('Coverage') {
+            steps {
+                sh '''
+                    set -e
+                    coverage xml --include="app/*" -o coverage.xml
+                    coverage report --include="app/*" -m
+                '''
+
+                recordCoverage(
+                    tools: [[
+                        parser: 'COBERTURA',
+                        pattern: 'coverage.xml'
+                    ]],
+                    id: 'coverage',
+                    name: 'Python Coverage',
+                    sourceCodeRetention: 'EVERY_BUILD',
+                    qualityGates: [
+                        [
+                            threshold: 95.0,
+                            metric: 'LINE',
+                            baseline: 'PROJECT',
+                            criticality: 'UNSTABLE'
+                        ],
+                        [
+                            threshold: 85.0,
+                            metric: 'LINE',
+                            baseline: 'PROJECT',
+                            criticality: 'FAILURE'
+                        ],
+                        [
+                            threshold: 90.0,
+                            metric: 'BRANCH',
+                            baseline: 'PROJECT',
+                            criticality: 'UNSTABLE'
+                        ],
+                        [
+                            threshold: 80.0,
+                            metric: 'BRANCH',
+                            baseline: 'PROJECT',
+                            criticality: 'FAILURE'
+                        ]
+                    ]
+                )
+            }
         }
     }
-    
-    stage ('Results') {
-        steps {
-            junit 'result*.xml'
+
+    post {
+        always {
+            junit(
+                testResults: 'result-*.xml',
+                allowEmptyResults: true,
+                skipMarkingBuildUnstable: true
+            )
+
+            archiveArtifacts(
+                artifacts: '*.log, *.json, *.jtl, *.xml',
+                allowEmptyArchive: true
+            )
         }
     }
-  }
 }

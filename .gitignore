@@ -1,3 +1,9 @@
 result.xml
-__pycache__
-.pytest_cache
+result-*.xml
+__pycache__/
+.pytest_cache/
+.coverage
+coverage.json
+coverage.xml
+bandit-report.json
+JENKINSFILE.original
