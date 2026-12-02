@@ -241,6 +241,9 @@ PY
 
                     curl -fsS http://127.0.0.1:5000/calc/add/1/2 >/dev/null
 
+                    # Eliminar resultados de ejecuciones anteriores.
+                    rm -f results.jtl
+
                     # 5 hilos y 8 iteraciones = 40 peticiones por sampler.
                     sed -i \
                         's/<stringProp name="ThreadGroup.num_threads">20/<stringProp name="ThreadGroup.num_threads">5/' \
