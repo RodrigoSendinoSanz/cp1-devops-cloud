@@ -33,7 +33,7 @@ pipeline {
                     int testExitCode = sh(
                         script: '''
                             export PYTHONPATH="$WORKSPACE"
-                            coverage run --branch --source=app \
+                            coverage run --branch \
                                 -m pytest --junitxml=result-unit.xml test/unit
                         ''',
                         returnStatus: true
@@ -73,11 +73,11 @@ pipeline {
 
                     echo "Esperando a Flask..."
                     for i in $(seq 1 20); do
-                        curl -fsS http://127.0.0.1:5000/ >/dev/null && break
+                        curl -fsS http://127.0.0.1:5000/calc/add/1/2 >/dev/null && break
                         sleep 1
                     done
 
-                    curl -fsS http://127.0.0.1:5000/ >/dev/null || {
+                    curl -fsS http://127.0.0.1:5000/calc/add/1/2 >/dev/null || {
                         echo "Flask no ha arrancado correctamente"
                         cat flask.log
                         exit 2
@@ -134,12 +134,24 @@ pipeline {
                         returnStdout: true
                     ).trim().toInteger()
 
+                    env.FLAKE8_FINDINGS = findings.toString()
+
                     echo "Hallazgos Flake8: ${findings}"
 
                     if (findings >= 10) {
-                        currentBuild.result = 'FAILURE'
+                        catchError(
+                            buildResult: 'SUCCESS',
+                            stageResult: 'FAILURE'
+                        ) {
+                            error("Flake8: ${findings} hallazgos. Umbral rojo alcanzado.")
+                        }
                     } else if (findings >= 8) {
-                        currentBuild.result = 'UNSTABLE'
+                        catchError(
+                            buildResult: 'SUCCESS',
+                            stageResult: 'UNSTABLE'
+                        ) {
+                            error("Flake8: ${findings} hallazgos. Umbral inestable alcanzado.")
+                        }
                     }
                 }
             }
@@ -187,12 +199,24 @@ PY
                         returnStdout: true
                     ).trim().toInteger()
 
+                    env.BANDIT_FINDINGS = findings.toString()
+
                     echo "Hallazgos Bandit: ${findings}"
 
                     if (findings >= 4) {
-                        currentBuild.result = 'FAILURE'
+                        catchError(
+                            buildResult: 'SUCCESS',
+                            stageResult: 'FAILURE'
+                        ) {
+                            error("Bandit: ${findings} hallazgos. Umbral rojo alcanzado.")
+                        }
                     } else if (findings >= 2) {
-                        currentBuild.result = 'UNSTABLE'
+                        catchError(
+                            buildResult: 'SUCCESS',
+                            stageResult: 'UNSTABLE'
+                        ) {
+                            error("Bandit: ${findings} hallazgos. Umbral inestable alcanzado.")
+                        }
                     }
                 }
             }
@@ -211,11 +235,11 @@ PY
                     trap 'kill "$FLASK_PID" 2>/dev/null' EXIT
 
                     for i in $(seq 1 20); do
-                        curl -fsS http://127.0.0.1:5000/ >/dev/null && break
+                        curl -fsS http://127.0.0.1:5000/calc/add/1/2 >/dev/null && break
                         sleep 1
                     done
 
-                    curl -fsS http://127.0.0.1:5000/ >/dev/null
+                    curl -fsS http://127.0.0.1:5000/calc/add/1/2 >/dev/null
 
                     # 5 hilos y 8 iteraciones = 40 peticiones por sampler.
                     sed -i \
@@ -298,6 +322,22 @@ PY
                 artifacts: '*.log, *.json, *.jtl, *.xml',
                 allowEmptyArchive: true
             )
+
+            script {
+                int flake8Findings = (env.FLAKE8_FINDINGS ?: '0').toInteger()
+                int banditFindings = (env.BANDIT_FINDINGS ?: '0').toInteger()
+
+                echo "Resultado final: Flake8=${flake8Findings}, Bandit=${banditFindings}"
+
+                if (flake8Findings >= 10 || banditFindings >= 4) {
+                    currentBuild.result = 'FAILURE'
+                } else if (
+                    (flake8Findings >= 8 || banditFindings >= 2) &&
+                    currentBuild.currentResult == 'SUCCESS'
+                ) {
+                    currentBuild.result = 'UNSTABLE'
+                }
+            }
         }
     }
 }
