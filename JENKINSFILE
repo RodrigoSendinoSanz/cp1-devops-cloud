@@ -113,7 +113,7 @@ pipeline {
                 script {
                     sh '''
                         set +e
-                        flake8 app > flake8.log
+                        flake8 app test > flake8.log
                         FLAKE8_EXIT=$?
                         set -e
 
