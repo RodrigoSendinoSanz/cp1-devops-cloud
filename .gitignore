@@ -7,3 +7,8 @@ coverage.json
 coverage.xml
 bandit-report.json
 JENKINSFILE.original
+
+# Docker environment variables
+.env
+.env.*
+!.env.example

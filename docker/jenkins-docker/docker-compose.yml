@@ -1,0 +1,56 @@
+
+services:
+  jenkins:
+    image: jenkins/jenkins:lts
+    container_name: jenkins
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+      - "50000:50000"
+    volumes:
+      - jenkins_home:/var/jenkins_home
+
+  ci-agent-1:
+    build:
+      context: ./agent
+    container_name: ci-agent-1
+    restart: unless-stopped
+    depends_on:
+      - jenkins
+    environment:
+      JENKINS_URL: http://jenkins:8080
+      JENKINS_AGENT_NAME: ci-agent-1
+      JENKINS_SECRET: ${JENKINS_AGENT_SECRET}
+      JENKINS_WEB_SOCKET: "true"
+      JENKINS_AGENT_WORKDIR: /home/jenkins/agent
+
+  ci-agent-2:
+    build:
+      context: ./agent
+    container_name: ci-agent-2
+    restart: unless-stopped
+    depends_on:
+      - jenkins
+    environment:
+      JENKINS_URL: http://jenkins:8080
+      JENKINS_AGENT_NAME: ci-agent-2
+      JENKINS_SECRET: ${JENKINS_AGENT_2_SECRET}
+      JENKINS_WEB_SOCKET: "true"
+      JENKINS_AGENT_WORKDIR: /home/jenkins/agent
+
+  ci-agent-3:
+    build:
+      context: ./agent
+    container_name: ci-agent-3
+    restart: unless-stopped
+    depends_on:
+      - jenkins
+    environment:
+      JENKINS_URL: http://jenkins:8080
+      JENKINS_AGENT_NAME: ci-agent-3
+      JENKINS_SECRET: ${JENKINS_AGENT_3_SECRET}
+      JENKINS_WEB_SOCKET: "true"
+      JENKINS_AGENT_WORKDIR: /home/jenkins/agent
+
+volumes:
+  jenkins_home:
